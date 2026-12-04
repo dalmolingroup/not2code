@@ -307,10 +307,6 @@
         "multiqc_sample_names": {
             "type": "string"
         },
-        "mstrg_prep_script": {
-            "type": "string",
-            "default": "/home/gleison/Downloads/not2code_tests/not2code/assets/mstrg_prep.pl"
-        },
         "plek": {
             "type": "string",
             "default": "/home/gleison/Downloads/not2code_tests/not2code/assets/PLEK.1.2.tar.xz"
@@ -327,7 +323,61 @@
             "type": "string"
         },
         "reference_gtf": {
-            "type": "string"
+            "type": "string",
+            "description": "Reference annotation in GTF format, combined with the lncRNA candidates in the final annotation."
+        },
+        "reference_gff": {
+            "type": "string",
+            "description": "Reference annotation (GFF3 or GTF) used to guide StringTie merge and as the GffCompare reference."
+        },
+        "min_transcript_length": {
+            "type": "integer",
+            "default": 200,
+            "description": "Minimum transcript length (nt) of an lncRNA candidate."
+        },
+        "pfam_evalue": {
+            "type": "number",
+            "default": 1e-10,
+            "description": "Maximum full-sequence E-value for a Pfam hit to count as coding evidence."
+        },
+        "lncrna_class_codes": {
+            "type": "string",
+            "default": "x,i,u",
+            "description": "Comma-separated GffCompare class codes eligible as lncRNA candidates."
+        },
+        "lncrna_prefix": {
+            "type": "string",
+            "description": "Prefix of the final lncRNA gene and transcript IDs. Defaults to the merged sample id."
+        },
+        "coding_potential_tools": {
+            "type": "string",
+            "default": "cpc2,plek",
+            "pattern": "^(cpc2|plek|feelnc)(,(cpc2|plek|feelnc))*$",
+            "description": "Comma-separated coding-potential tools (cpc2, plek, feelnc). A candidate must be called non-coding by all of them. FEELnc is trained on the mRNAs of the reference annotation."
+        },
+        "protein_db": {
+            "type": "string",
+            "description": "Protein database for the optional homology filter: a protein FASTA (may be gzipped, e.g. UniProtKB/Swiss-Prot) or a DIAMOND .dmnd file."
+        },
+        "protein_evalue": {
+            "type": "number",
+            "default": 1e-05,
+            "description": "Maximum DIAMOND blastx E-value for a protein hit to count as coding evidence."
+        },
+        "rfam_cm": {
+            "type": "string",
+            "description": "Rfam covariance models (Rfam.cm or Rfam.cm.gz). When set, transcripts are scanned with Infernal cmscan to detect known structured ncRNAs."
+        },
+        "rfam_clanin": {
+            "type": "string",
+            "description": "Rfam clan file (Rfam.clanin). Optional; used to resolve overlapping hits of families in the same clan."
+        },
+        "rfam_min_coverage": {
+            "type": "number",
+            "default": 0.5,
+            "minimum": 0,
+            "maximum": 1,
+            "description": "A candidate is excluded when Rfam hits cover at least this fraction of its length."
         },
         "validationSkipDuplicateCheck": {
             "type": "boolean",

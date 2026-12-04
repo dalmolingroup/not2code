@@ -22,13 +22,17 @@
 
 The pipeline performs the following key steps:
 
-- Filtering assembled transcripts by expression (TPM >= 1)
+- Filtering assembled transcripts by expression: per-sample TPM >= `--tpm_threshold` (default 0.1), then TPM >= 1 in at least one sample at the merge step (`stringtie --merge -T 1`), so the effective default threshold is TPM >= 1
 
 - Merging assemblies across samples
 
-- Classifying transcripts based on coding potential
+- Classifying transcripts based on coding potential, with the tools chosen in `--coding_potential_tools` (CPC2, PLEK and/or FEELnc)
 
 - Annotating protein domains in predicted open reading frames (ORFs)
+
+- Optionally removing transcripts similar to known proteins with DIAMOND, when `--protein_db` is given
+
+- Optionally flagging known structured non-coding RNAs (rRNA, tRNA, snRNA, snoRNA and others) with Infernal against Rfam, when `--rfam_cm` is given
 
 - Generating reports with MultiQC
 
@@ -50,15 +54,19 @@ This pipeline uses a combination of nf-core and custom modules:
 
 - gffread
 
-- mstrg
-
 - cpc2
 
 - plek
 
 - transdecoder/longorfs
 
-- hmmer/hmmpress, hmmer/hmmsearch
+- hmmer/hmmsearch
+
+- feelnc/codpot (optional)
+
+- diamond/blastx (optional)
+
+- infernal/cmscan (optional)
 
 - multiqc
 
@@ -73,11 +81,18 @@ graph TD
   C --> D[GffCompare]
   D --> E[Transcript comparison]
   E --> F[GffRead]
-  F --> G[MSTRG formatting]
-  G --> H[CPC2 and PLEK - coding potential]
-  H --> I[TransDecoder - long ORFs]
+  F --> H[CPC2 and PLEK - coding potential]
+  F --> I[TransDecoder - long ORFs, transcript strand only]
   I --> J[HMMER - Pfam scan]
-  J --> K[MultiQC and reports]
+  F -.-> N[FEELnc - species-trained coding potential, optional]
+  F -.-> P[DIAMOND - protein homology, optional]
+  F -.-> R[Infernal - Rfam scan, optional]
+  H --> L[lncRNA selection]
+  J --> L
+  N -.-> L
+  P -.-> L
+  R -.-> L
+  L --> K[Report and MultiQC]
 
 ```
 
@@ -85,6 +100,9 @@ graph TD
 
 > [!NOTE]
 > If you are new to Nextflow and nf-core, please refer to [this page](https://nf-co.re/docs/usage/installation) on how to set-up Nextflow. Make sure to [test your setup](https://nf-co.re/docs/usage/introduction#how-to-run-a-pipeline) with `-profile test` before running the workflow on actual data.
+
+> [!IMPORTANT]
+> `not2code` requires **strand-specific (stranded) RNA-seq libraries**. Transcripts without an assigned strand are discarded, and antisense (`x`) candidates and ORF prediction are only meaningful when the transcript strand is known.
 
 The `not2code` pipeline requires assembled transcriptomes (GTF files) as input. A typical workflow involves running `nf-core/rnaseq` first to align reads and assemble transcripts, followed by `dalmolingroup/not2code` to identify lncRNAs.
 
@@ -163,6 +181,50 @@ nextflow run dalmolingroup/not2code \
   --outdir results_not2code
 ```
 
+### 4. Optional: choose the coding-potential tools
+
+`--coding_potential_tools` is a comma-separated list of `cpc2`, `plek` and `feelnc` (default `cpc2,plek`). A candidate is kept only when every listed tool calls it non-coding.
+
+PLEK and CPC2 use fixed models trained mostly on vertebrate data. FEELnc is trained during the run on the mRNAs of your reference annotation (transcripts with a CDS in `--reference_gff`); the non-coding training set is simulated by shuffling those mRNAs, so no known lncRNAs of the species are required. For non-model organisms, compare the candidate sets obtained with, for example, `cpc2,plek` and `cpc2,feelnc` before choosing:
+
+```bash
+nextflow run dalmolingroup/not2code \
+  ... \
+  --coding_potential_tools cpc2,feelnc
+```
+
+FEELnc needs a reference annotation with enough protein-coding transcripts to train a model (thousands in a typical genome); it cannot be trained on a toy annotation.
+
+### 5. Optional: remove transcripts similar to known proteins
+
+Alignment-free tools can miss coding transcripts with unusual composition or truncated ORFs. To add a homology filter, give a protein database, for example UniProtKB/Swiss-Prot:
+
+```bash
+wget https://ftp.uniprot.org/pub/databases/uniprot/current_release/knowledgebase/complete/uniprot_sprot.fasta.gz
+
+nextflow run dalmolingroup/not2code \
+  ... \
+  --protein_db /path/to/uniprot_sprot.fasta.gz
+```
+
+Transcripts are searched with DIAMOND `blastx` on the transcript strand only. A candidate with a hit at or below `--protein_evalue` (default 1e-5) is excluded; the best hit and its E-value are written to the `protein_hit` and `protein_evalue` attributes. A prebuilt `.dmnd` database is also accepted.
+
+### 6. Optional: remove known structured ncRNAs with Rfam
+
+Assembled transcripts that are not in the reference annotation can be unannotated ribosomal, transfer, small nuclear or small nucleolar RNAs rather than lncRNAs. To detect them, download the Rfam covariance models and add them to the command:
+
+```bash
+wget https://ftp.ebi.ac.uk/pub/databases/Rfam/CURRENT/Rfam.cm.gz
+wget https://ftp.ebi.ac.uk/pub/databases/Rfam/CURRENT/Rfam.clanin
+
+nextflow run dalmolingroup/not2code \
+  ... \
+  --rfam_cm /path/to/Rfam.cm.gz \
+  --rfam_clanin /path/to/Rfam.clanin
+```
+
+Transcripts are scanned with Infernal `cmscan` on the transcript strand, using each family's gathering threshold. The matching families and the fraction of the transcript they cover are written to the `rfam_family` and `rfam_coverage` attributes. A candidate is excluded when Rfam hits cover at least `--rfam_min_coverage` (default 0.5) of its length, so a long transcript that only hosts a small RNA, such as a snoRNA host gene, is kept.
+
 
 ## Pipeline output
 
@@ -171,7 +233,8 @@ To see the results of an example test run with a full size dataset refer to the 
 The pipeline will create a simplified output structure under the designated `--outdir` parameter (e.g. `results/`):
 
 * `lncRNA_candidates/`: Contains the final GTF files for identified lncRNAs.
-* `coding_potential/`: Contains the evaluation of coding/non-coding capability from tools like CPC2, PLEK, and HMMER scans.
+* `coding_potential/`: Contains the evaluation of coding/non-coding capability from tools like CPC2, PLEK, FEELnc and HMMER scans, and the DIAMOND protein hits.
+* `known_ncrna/`: Infernal/Rfam hits per transcript (only when `--rfam_cm` is given).
 * `transcriptome_assembly/`: Contains intermediate merged transcriptomes, and GTF files from gffcompare and TPM filtering.
 * `multiqc/`: General aggregate quality control report.
 * `pipeline_info/`: Generic logs and reports relating to the execution of the Nextflow pipeline.

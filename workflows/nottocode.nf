@@ -8,12 +8,14 @@ include { STRINGTIE_MERGE        } from '../modules/nf-core/stringtie/merge/main
 include { GFFCOMPARE             } from '../modules/nf-core/gffcompare/main'
 include { COMPARE_TRANSCRIPTOMES } from '../modules/local/compare_transcriptomes/main'
 include { GFFREAD                } from '../modules/nf-core/gffread/main'
-include { MSTRG_PREP             } from '../modules/local/mstrg/main'
 include { CPC2                   } from '../modules/local/cpc2/main'
 include { PLEK                   } from '../modules/local/plek/main'
 include { TRANSDECODER_LONGORFS  } from '../modules/local/transdecoder/main'
-include { HMMER_HMMPRESS         } from '../modules/nf-core/hmmer/hmmpress/main'
 include { HMMER_HMMSEARCH        } from '../modules/nf-core/hmmer/hmmsearch/main'
+include { INFERNAL_CMSCAN        } from '../modules/local/infernal_cmscan/main'
+include { DIAMOND_BLASTX         } from '../modules/local/diamond_blastx/main'
+include { FEELNC_CODPOT          } from '../modules/local/feelnc_codpot/main'
+include { GFFREAD as GFFREAD_MRNA } from '../modules/nf-core/gffread/main'
 include { SELECT_LNCRNAS         } from '../modules/local/selectlnc/main'
 include { XZ_DECOMPRESS          } from '../modules/nf-core/xz/decompress/main'  
 include { UNTAR                  } from '../modules/nf-core/untar/main'  
@@ -63,20 +65,34 @@ workflow NOTTOCODE {
         error "ERROR: missing --pfam_db pfam file. you can download it with: wget https://ftp.ebi.ac.uk/pub/databases/Pfam/current_release/Pfam-A.hmm.gz then gunzip Pfam-A.hmm.gz"
     }
 
-    ch_plek_archive = Channel.fromPath(params.plek, checkIfExists: true)
-    .map { file -> 
-        def meta = [id: 'plek_db']
-        [meta, file]
+    //
+    // Coding-potential tools whose non-coding call is required for an lncRNA candidate
+    //
+    def valid_codpot_tools = ['cpc2', 'plek', 'feelnc']
+    def codpot_tools = params.coding_potential_tools.toString().toLowerCase().split(',').collect { it.trim() }.findAll { it }
+    if (!codpot_tools || (codpot_tools - valid_codpot_tools)) {
+        error "ERROR: --coding_potential_tools must be a comma-separated list of: ${valid_codpot_tools.join(', ')} (got '${params.coding_potential_tools}')"
     }
+    def run_plek   = codpot_tools.contains('plek')
+    def run_feelnc = codpot_tools.contains('feelnc')
 
-    XZ_DECOMPRESS (
-        ch_plek_archive
-    )
+    ch_plek_db = Channel.empty()
+    if (run_plek) {
+        ch_plek_archive = Channel.fromPath(params.plek, checkIfExists: true)
+        .map { file -> 
+            def meta = [id: 'plek_db']
+            [meta, file]
+        }
 
-    UNTAR (
-        XZ_DECOMPRESS.out.file
-    )
-    ch_plek_db = UNTAR.out.untar.map { meta, path -> path }
+        XZ_DECOMPRESS (
+            ch_plek_archive
+        )
+
+        UNTAR (
+            XZ_DECOMPRESS.out.file
+        )
+        ch_plek_db = UNTAR.out.untar.map { meta, path -> path }
+    }
 
     //
     // Validate samplesheet
@@ -232,16 +248,6 @@ workflow NOTTOCODE {
     ch_versions = ch_versions.mix(GFFREAD.out.versions)
 
     //
-    // Process transcipts names
-    //
-
-    MSTRG_PREP (
-        COMPARE_TRANSCRIPTOMES.out.filtered_gtf,
-        params.mstrg_prep_script
-    )
-    ch_versions = ch_versions.mix(MSTRG_PREP.out.versions)
-
-    //
     // Protein coding potential
     //
 
@@ -255,11 +261,35 @@ workflow NOTTOCODE {
     // PLEK - Coding potential analysis
     //
 
-    PLEK (
-        GFFREAD.out.gffread_fasta,
-        ch_plek_db,
-    )
-    ch_versions = ch_versions.mix(PLEK.out.versions)
+    ch_plek_results = Channel.value([])
+    if (run_plek) {
+        PLEK (
+            GFFREAD.out.gffread_fasta,
+            ch_plek_db,
+        )
+        ch_plek_results = PLEK.out.plek_results.map { meta, results -> results }
+        ch_versions = ch_versions.mix(PLEK.out.versions)
+    }
+
+    //
+    // FEELnc - coding potential with a model trained on the mRNAs of the reference annotation
+    // (non-coding training set simulated by shuffling those mRNAs, so no known lncRNAs are needed)
+    //
+    ch_feelnc_results = Channel.value([])
+    if (run_feelnc) {
+        GFFREAD_MRNA (
+            Channel.of([ [id: 'reference_mrna'], ch_reference_gff ]),
+            ch_genome_fasta
+        )
+        ch_versions = ch_versions.mix(GFFREAD_MRNA.out.versions)
+
+        FEELNC_CODPOT (
+            GFFREAD.out.gffread_fasta,
+            GFFREAD_MRNA.out.gffread_fasta.map { meta, fasta -> fasta }
+        )
+        ch_feelnc_results = FEELNC_CODPOT.out.results.map { meta, results -> results }
+        ch_versions = ch_versions.mix(FEELNC_CODPOT.out.versions)
+    }
 
     //
     // TransDecoder LongOrfs
@@ -274,25 +304,18 @@ workflow NOTTOCODE {
     // HMMER HMMSEARCH
     //
 
-    ch_pfam_db = Channel.fromPath(params.pfam_db)
-
-    HMMER_HMMPRESS (
-        ch_pfam_db
-    )
-    ch_versions = ch_versions.mix(HMMER_HMMPRESS.out.versions)
+    // hmmsearch lê o arquivo HMM diretamente (não precisa de hmmpress).
+    // O banco é passado como arquivo para ser preparado (staged) no diretório da tarefa.
+    ch_pfam_db = file(params.pfam_db, checkIfExists: true)
 
     // Definir os parâmetros booleanos
     def write_align = false
     def write_target = false  
     def write_domain = true
 
-    // Combinar os canais corretamente
-    // HMMER_HMMPRESS não retorna meta, então precisamos criar o canal corretamente
-    // Precisamos do arquivo HMM original, não apenas dos índices
-    
     ch_hmmsearch_input = TRANSDECODER_LONGORFS.out.longest_orfs_pep
         .map { meta, seqdb ->
-            [meta, params.pfam_db, seqdb, write_align, write_target, write_domain]
+            [meta, ch_pfam_db, seqdb, write_align, write_target, write_domain]
         }
 
     HMMER_HMMSEARCH (
@@ -302,14 +325,47 @@ workflow NOTTOCODE {
 
 
 
+    //
+    // Infernal cmscan against Rfam (optional, runs when --rfam_cm is given):
+    // flags transcripts that are known structured ncRNAs (rRNA, tRNA, snRNA, snoRNA...)
+    //
+    ch_rfam_tblout = Channel.value([])
+    if (params.rfam_cm) {
+        INFERNAL_CMSCAN (
+            GFFREAD.out.gffread_fasta,
+            file(params.rfam_cm, checkIfExists: true),
+            params.rfam_clanin ? file(params.rfam_clanin, checkIfExists: true) : []
+        )
+        ch_rfam_tblout = INFERNAL_CMSCAN.out.tblout.map { meta, tblout -> tblout }
+        ch_versions = ch_versions.mix(INFERNAL_CMSCAN.out.versions)
+    }
+
+    //
+    // DIAMOND blastx against a protein database (optional, runs when --protein_db is given):
+    // flags transcripts with similarity to known proteins
+    //
+    ch_protein_hits = Channel.value([])
+    if (params.protein_db) {
+        DIAMOND_BLASTX (
+            GFFREAD.out.gffread_fasta,
+            file(params.protein_db, checkIfExists: true),
+            params.protein_evalue
+        )
+        ch_protein_hits = DIAMOND_BLASTX.out.hits.map { meta, hits -> hits }
+        ch_versions = ch_versions.mix(DIAMOND_BLASTX.out.versions)
+    }
+
     lncselect_script_ch = Channel.fromPath(params.lncselect)
     SELECT_LNCRNAS (
         GFFCOMPARE.out.annotated_gtf,
         CPC2.out.cpc2_results,
-        PLEK.out.plek_results,
+        ch_plek_results,
         HMMER_HMMSEARCH.out.domain_summary,
         ch_reference_gtf,
-        lncselect_script_ch
+        lncselect_script_ch,
+        ch_rfam_tblout,
+        ch_feelnc_results,
+        ch_protein_hits
     )
      ch_versions = ch_versions.mix(SELECT_LNCRNAS.out.versions)
 

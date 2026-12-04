@@ -16,10 +16,13 @@ process SELECT_LNCRNAS {
     input:
     tuple val(meta), path(annotated_gtf)
     tuple val(meta2), path(cpc2_results)
-    tuple val(meta3), path(plek_results)
+    path plek_results      // optional: [] when PLEK is not among --coding_potential_tools
     tuple val(meta4), path(pfam_domtblout)
     path reference_gtf
     path lncselect_script  // Adicionar o script como input
+    path rfam_tblout       // optional: Infernal cmscan --fmt 2 table ([] when Rfam is not run)
+    path feelnc_results    // optional: [] when FEELnc is not among --coding_potential_tools
+    path protein_hits      // optional: DIAMOND blastx table ([] when --protein_db is not given)
     
     output:
     tuple val(meta), path("gtf_lncRNA.gtf"), emit: lncrna_gtf
@@ -34,20 +37,33 @@ process SELECT_LNCRNAS {
     
     script:
     def args = task.ext.args ?: ''
-    def prefix = task.ext.prefix ?: "${meta.id}"
-    def min_length = task.ext.min_length ?: '200'
-    def pfam_evalue = task.ext.pfam_evalue ?: '1e-10'
+    def prefix = task.ext.prefix ?: params.lncrna_prefix ?: "${meta.id}"
+    def min_length = task.ext.min_length ?: params.min_transcript_length
+    def pfam_evalue = task.ext.pfam_evalue ?: params.pfam_evalue
+    def class_codes = task.ext.class_codes ?: params.lncrna_class_codes
+    def rfam = rfam_tblout ? "${rfam_tblout}" : ''
+    def plek = plek_results ? "${plek_results}" : ''
+    def feelnc = feelnc_results ? "${feelnc_results}" : ''
+    def protein = protein_hits ? "${protein_hits}" : ''
+    def codpot_tools = task.ext.coding_potential_tools ?: params.coding_potential_tools
+    def rfam_min_coverage = task.ext.rfam_min_coverage ?: params.rfam_min_coverage
     
     """
     # Executar o script R com as variáveis de ambiente
     export ANNOTATED_GTF="${annotated_gtf}"
     export CPC2_RESULTS="${cpc2_results}"
-    export PLEK_RESULTS="${plek_results}"
+    export PLEK_RESULTS="${plek}"
+    export FEELNC_RESULTS="${feelnc}"
+    export PROTEIN_HITS="${protein}"
+    export CODPOT_TOOLS="${codpot_tools}"
     export PFAM_DOMTBLOUT="${pfam_domtblout}"
     export REFERENCE_GTF="${reference_gtf}"
     export PREFIX="${prefix}"
     export MIN_LENGTH="${min_length}"
     export PFAM_EVALUE="${pfam_evalue}"
+    export CLASS_CODES="${class_codes}"
+    export RFAM_TBLOUT="${rfam}"
+    export RFAM_MIN_COVERAGE="${rfam_min_coverage}"
     
     Rscript ${lncselect_script}
     """

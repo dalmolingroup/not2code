@@ -26,6 +26,11 @@ library(rtracklayer)
 gtf_complete_path <- Sys.getenv("GTF_COMPLETE")
 combined_gtf_path <- Sys.getenv("COMBINED_GTF")
 min_length <- as.numeric(Sys.getenv("MIN_LENGTH", unset = "200"))
+class_codes <- trimws(strsplit(Sys.getenv("CLASS_CODES", unset = "x,i,u"), ",")[[1]])
+rfam_run <- Sys.getenv("RFAM_RUN", unset = "false") == "true"
+protein_run <- Sys.getenv("PROTEIN_RUN", unset = "false") == "true"
+codpot_tools <- tolower(trimws(strsplit(Sys.getenv("CODPOT_TOOLS", unset = "cpc2,plek"), ",")[[1]]))
+rfam_min_coverage <- as.numeric(Sys.getenv("RFAM_MIN_COVERAGE", unset = "0.5"))
 
 # For local manual testing:
 if (gtf_complete_path == "") {
@@ -93,50 +98,73 @@ transcripts_complete <- gtf_complete %>%
 
 ## 1. Stepwise Attrition and Orthogonal Filtering of Putative lncRNAs
 
-To confidently isolate long non-coding RNAs from the raw transcriptome assembly, a rigorous orthogonal filtering pipeline was applied. Initial assembled transcripts were cross-referenced against the reference genome annotation to retain only those exhibiting intergenic (`u`), intronic (`i`), or antisense (`x`) orientations. Subsequently, strict size thresholds and robust coding-potential evaluations (via CPC2, PLEK, and HMMER Pfam domain scanning) were imposed to systematically abrogate elements with discernible open reading frames (ORFs) or protein-coding signatures.
+To confidently isolate long non-coding RNAs from the raw transcriptome assembly, a rigorous orthogonal filtering pipeline was applied. Initial assembled transcripts were cross-referenced against the reference genome annotation to retain only those exhibiting intergenic (`u`), intronic (`i`), or antisense (`x`) orientations. Subsequently, strict size thresholds and robust coding-potential evaluations (the tools selected with `--coding_potential_tools`, plus HMMER Pfam domain scanning and, when a protein database is supplied, DIAMOND similarity to known proteins) were imposed to systematically abrogate elements with discernible open reading frames (ORFs) or protein-coding signatures. When an Rfam database is supplied, transcripts that are mostly covered by a known structured non-coding RNA family (rRNA, tRNA, snRNA, snoRNA and others, detected with Infernal) are also removed.
 
 ```{r funnel-data}
 # Calculate counts for the funnel
 total_candidates <- nrow(transcripts_complete)
 
-# 1. GFFCompare Filter (u, i, x)
+# 1. GFFCompare Filter (eligible class codes; default u, i, x)
 pass_class <- transcripts_complete %>% 
-  filter(class_code %in% c("x", "i", "u"))
+  filter(class_code %in% class_codes)
 
 # 2. Length Filter
 pass_length <- pass_class %>% 
   filter(transcript_length >= min_length)
 
-# 3. CPC2 Filter
-pass_cpc2 <- pass_length
-if ("CPC2" %in% colnames(pass_cpc2)) {
-  pass_cpc2 <- pass_cpc2 %>% filter(CPC2 == "noncoding")
+# 3. Coding-potential filters: one step per tool listed in --coding_potential_tools
+codpot_calls <- list(cpc2   = c(column = "CPC2",   noncoding = "noncoding",  label = "Non-coding (CPC2)"),
+                     plek   = c(column = "PLEK",   noncoding = "Non-coding", label = "Non-coding (PLEK)"),
+                     feelnc = c(column = "FEELnc", noncoding = "noncoding",  label = "Non-coding (FEELnc)"))
+pass_codpot   <- pass_length
+codpot_steps  <- character(0)
+codpot_counts <- integer(0)
+for (tool in intersect(codpot_tools, names(codpot_calls))) {
+  column <- codpot_calls[[tool]][["column"]]
+  if (column %in% colnames(pass_codpot)) {
+    pass_codpot <- pass_codpot[!is.na(pass_codpot[[column]]) &
+                               pass_codpot[[column]] == codpot_calls[[tool]][["noncoding"]], , drop = FALSE]
+  } else {
+    pass_codpot <- pass_codpot[0, , drop = FALSE]
+  }
+  codpot_steps  <- c(codpot_steps, codpot_calls[[tool]][["label"]])
+  codpot_counts <- c(codpot_counts, nrow(pass_codpot))
 }
 
-# 4. PLEK Filter
-pass_plek <- pass_cpc2
-if ("PLEK" %in% colnames(pass_plek)) {
-  pass_plek <- pass_plek %>% filter(PLEK == "Non-coding")
-}
-
-# 5. Pfam (HMMER) Filter
-pass_pfam <- pass_plek
+# 4. Pfam (HMMER) Filter
+pass_pfam <- pass_codpot
 if ("domain_present" %in% colnames(pass_pfam)) {
   pass_pfam <- pass_pfam %>% filter(is.na(domain_present))
 }
 
+# 5. Protein homology (DIAMOND) Filter - only when a protein database was given
+pass_protein <- pass_pfam
+if (protein_run && "protein_hit" %in% colnames(pass_protein)) {
+  pass_protein <- pass_protein %>% filter(is.na(protein_hit))
+}
+
+# 6. Rfam (Infernal) Filter - only when the Rfam scan was run.
+# A transcript is removed when Rfam hits cover at least rfam_min_coverage of its length.
+pass_rfam <- pass_protein
+if (rfam_run && "rfam_coverage" %in% colnames(pass_rfam)) {
+  pass_rfam <- pass_rfam %>% 
+    filter(is.na(rfam_coverage) | as.numeric(rfam_coverage) < rfam_min_coverage)
+}
+pass_final <- pass_rfam
+
 # Funnel Table
-funnel_data <- tibble(
-  Step = c("Initial Candidates", "GFFCompare Classes (x,i,u)", "Minimum Length", "Non-coding (CPC2)", "Non-coding (PLEK)", "No Domains (Pfam) - Final lncRNAs"),
-  Transcripts = c(
-    total_candidates,
-    nrow(pass_class),
-    nrow(pass_length),
-    nrow(pass_cpc2),
-    nrow(pass_plek),
-    nrow(pass_pfam)
-  )
-)
+funnel_steps  <- c("Initial Candidates", paste0("GFFCompare Classes (", paste(class_codes, collapse = ","), ")"), "Minimum Length", codpot_steps, "No Domains (Pfam)")
+funnel_counts <- c(total_candidates, nrow(pass_class), nrow(pass_length), codpot_counts, nrow(pass_pfam))
+if (protein_run) {
+  funnel_steps  <- c(funnel_steps, "No protein homology (DIAMOND)")
+  funnel_counts <- c(funnel_counts, nrow(pass_protein))
+}
+if (rfam_run) {
+  funnel_steps  <- c(funnel_steps, "Not a known ncRNA (Rfam)")
+  funnel_counts <- c(funnel_counts, nrow(pass_rfam))
+}
+funnel_steps[length(funnel_steps)] <- paste(funnel_steps[length(funnel_steps)], "- Final lncRNAs")
+funnel_data <- tibble(Step = funnel_steps, Transcripts = funnel_counts)
 
 # Add Order
 funnel_data$Step <- factor(funnel_data$Step, levels = funnel_data$Step)
@@ -156,7 +184,7 @@ cat(paste0('
   </div>
   <div class="value-box highlight">
     <h3>Validated lncRNAs</h3>
-    <div class="value">', format(nrow(pass_pfam), big.mark=","), '</div>
+    <div class="value">', format(nrow(pass_final), big.mark=","), '</div>
   </div>
 </div>
 '))
@@ -197,7 +225,7 @@ The positional relationship between the newly identified lncRNAs and the establi
 #| fig-height: 5
 #| fig-width: 6
 #| fig-cap: "**Figure 2. Genomic Classification.** The pie chart illustrates the proportional distribution of the validated lncRNAs across distinct genomic contexts: intergenic regions (u), intronic regions (i), and antisense overlaps (x)."
-lncrnas_final <- pass_pfam
+lncrnas_final <- pass_final
 
 class_counts <- lncrnas_final %>% 
   count(class_code) %>% 
@@ -228,7 +256,7 @@ p_pie
 
 ## 3. Structural and Biological Characterization (lncRNAs vs mRNAs)
 
-To structurally validate the discovered lncRNAs and confirm their conformity to expected biological paradigms, we contrasted their intrinsic architectural characteristics (e.g., mature sequence length, exon count, and splicing frequency) with the established protein-coding transcripts (mRNAs) present in the reference annotation.
+To describe the structure of the lncRNA candidates, we compared their mature sequence length, exon count and splicing frequency with the protein-coding transcripts (mRNAs) of the reference annotation. These comparisons are descriptive: they do not validate the candidates.
 
 ```{r prep-comparison}
 # Separate reference mRNAs and discovered lncRNAs from the combined file
@@ -307,7 +335,7 @@ ggplotly(p_length) %>% layout(hovermode = "x unified")
 
 ### 3.2 Exon Count Distribution
 
-LncRNAs are characteristically mono- or bi-exonic in the vast majority of eukaryotic organisms, contrasting sharply with mRNAs which typically undergo extensive multi-exonic splicing.
+LncRNAs tend to have fewer exons than mRNAs. In short-read assemblies, a low exon count is also expected for fragments of untranslated regions and unspliced pre-mRNA, so it should not be read as evidence that a candidate is a genuine lncRNA.
 
 ```{r exon-boxplot}
 #| fig-height: 5
@@ -335,7 +363,7 @@ ggplotly(p_exons)
 
 ### 3.3 Mono-exonic versus Multi-exonic Proportions
 
-A stark morphological signature of non-coding loci is the overwhelmingly high prevalence of single-exon transcripts.
+Single-exon candidates are the most likely to be assembly artefacts (fragments of untranslated regions, unspliced pre-mRNA or genomic DNA contamination) and deserve closer inspection before downstream use.
 
 ```{r mono-multi}
 #| fig-height: 5
@@ -431,10 +459,10 @@ ggplotly(p_exon_len) %>% layout(hovermode = "x unified")
 
 ## 4. Final lncRNA Candidates
 
-The table below lists all `r nrow(pass_pfam)` identified novel lncRNAs. You can sort and search through the candidates.
+The table below lists all `r nrow(pass_final)` identified novel lncRNAs. You can sort and search through the candidates.
 
 ```{r candidates-table}
-final_table <- pass_pfam %>%
+final_table <- pass_final %>%
   select(transcript_id, gene_id, class_code, transcript_length, n_exons = exon_number) %>%
   arrange(desc(transcript_length))
 
