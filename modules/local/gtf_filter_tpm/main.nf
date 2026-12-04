@@ -21,7 +21,7 @@ process GTF_FILTER_TPM {
     script:
     def args = task.ext.args ?: ''
     def prefix = task.ext.prefix ?: "${meta.id}"
-    def threshold = tpm_threshold ?: 0.1
+    def threshold = tpm_threshold != null ? tpm_threshold : 1
     """
     # Create temporary file for valid transcript IDs
     valid_ids=\$(mktemp)

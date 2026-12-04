@@ -22,7 +22,7 @@
 
 The pipeline performs the following key steps:
 
-- Filtering assembled transcripts by expression: per-sample TPM >= `--tpm_threshold` (default 0.1), then TPM >= 1 in at least one sample at the merge step (`stringtie --merge -T 1`), so the effective default threshold is TPM >= 1
+- Filtering assembled transcripts by expression: TPM >= `--tpm_threshold` (default 1) in each sample and, at the merge step (`stringtie --merge -T`), in at least one sample
 
 - Merging assemblies across samples
 
@@ -225,6 +225,25 @@ nextflow run dalmolingroup/not2code \
 
 Transcripts are scanned with Infernal `cmscan` on the transcript strand, using each family's gathering threshold. The matching families and the fraction of the transcript they cover are written to the `rfam_family` and `rfam_coverage` attributes. A candidate is excluded when Rfam hits cover at least `--rfam_min_coverage` (default 0.5) of its length, so a long transcript that only hosts a small RNA, such as a snoRNA host gene, is kept.
 
+
+### 7. Default thresholds
+
+The defaults follow the values most often used in published lncRNA studies. All of them are parameters.
+
+| Parameter | Default | Basis |
+| --- | --- | --- |
+| `--tpm_threshold` | 1 | Expression of at least 1 (TPM or FPKM) in at least one sample is the usual cut-off for novel transcripts ([Choi et al. 2022](https://pmc.ncbi.nlm.nih.gov/articles/PMC8845233/), [Lv et al. 2019](https://pmc.ncbi.nlm.nih.gov/articles/PMC6858665/), [Wang et al. 2019](https://pmc.ncbi.nlm.nih.gov/articles/PMC6794563/)). |
+| `--min_transcript_length` | 200 | Length that defines an lncRNA. |
+| `--lncrna_class_codes` | `x,i,u` | Antisense, intronic and intergenic transcripts ([Hovhannisyan & Gabaldón 2021](https://pmc.ncbi.nlm.nih.gov/articles/PMC8677757/) use `u` and `x`). |
+| `--pfam_evalue` | 1e-5 | Published cut-offs range from 1e-3, the PfamScan default ([Wang et al. 2017](https://pmc.ncbi.nlm.nih.gov/articles/PMC5637055/)), to 1e-6 ([Wu et al. 2016](https://pmc.ncbi.nlm.nih.gov/articles/PMC4714849/)); 1e-5 is used by deepBase v2 ([Zheng et al. 2016](https://pmc.ncbi.nlm.nih.gov/articles/PMC4702900/)) and [Lv et al. 2019](https://pmc.ncbi.nlm.nih.gov/articles/PMC6858665/). |
+| `--protein_evalue` | 1e-5 | Published cut-offs range from 1e-3 ([Boerner & McGinnis 2012](https://pmc.ncbi.nlm.nih.gov/articles/PMC3420876/)) to 1e-10 ([Wang et al. 2015](https://pmc.ncbi.nlm.nih.gov/articles/PMC4683531/)); 1e-5 on the transcript strand is used by [Abdel-Ghany et al. 2016](https://pmc.ncbi.nlm.nih.gov/articles/PMC4931028/). |
+| `--rfam_min_coverage` | 0.5 | An Rfam hit is defined by the family gathering threshold (`--cut_ga`), the setting recommended by Rfam. The coverage is a choice of this pipeline, made so that an lncRNA hosting a small structured element (a snoRNA, a miRNA precursor) is annotated but kept; there is no published standard for it. Use `0` to exclude every transcript with an Rfam hit. |
+
+Notes:
+
+- A smaller Pfam or protein E-value is the less strict choice here: fewer transcripts are flagged as coding, so more candidates are kept.
+- `stringtie --merge` also applies its own default of FPKM >= 1 (`-F`). To go below 1, set `-F` in `ext.args` of `STRINGTIE_MERGE` as well.
+- Several studies hold single-exon transcripts to a higher expression cut-off than multi-exon ones, for example 2 against 0.5 ([Zhang et al. 2014](https://pmc.ncbi.nlm.nih.gov/articles/PMC4253996/), [Bu et al. 2020](https://pmc.ncbi.nlm.nih.gov/articles/PMC6950803/)). This pipeline applies a single cut-off. StringTie itself requires more coverage for single-exon transcripts at assembly (`-s`, default 4.75 reads per base, against `-c` for multi-exon ones).
 
 ## Pipeline output
 

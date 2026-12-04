@@ -296,7 +296,9 @@
     "properties": {
         "tpm_threshold": {
             "type": "number",
-            "default": 0.1
+            "default": 1,
+            "minimum": 0,
+            "description": "Minimum TPM of an assembled transcript: applied to each sample and, at the StringTie merge, as the minimum in at least one sample."
         },
         "pfam_db": {
             "type": "string"
@@ -337,7 +339,7 @@
         },
         "pfam_evalue": {
             "type": "number",
-            "default": 1e-10,
+            "default": 1e-05,
             "description": "Maximum full-sequence E-value for a Pfam hit to count as coding evidence."
         },
         "lncrna_class_codes": {
